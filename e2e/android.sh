@@ -71,12 +71,14 @@ login_until() {
   for i in $(seq 1 50); do
     sleep 3
     dump || continue
-    if [ -z "$pw_done" ] && $UI find "$X" '[Pp]assword' >/dev/null && xy=$($UI edit "$X" 0); then
+    if [ "${pw_done:-0}" -lt 3 ] && $UI find "$X" '^Password required$' >/dev/null && xy=$($UI edit "$X" 0); then
       shot "password-$1"
-      tap $xy; sleep 1
+      tap $xy; sleep 2
       adb shell input text "$PW"; sleep 1
-      if xy=$($UI find "$X" '^OK$'); then tap $xy; else adb shell input keyevent 66; fi
-      pw_done=1
+      # The keyboard moves the dialog up: look for OK again.
+      if dump && xy=$($UI find "$X" '^OK$'); then tap $xy; else adb shell input keyevent 66; fi
+      pw_done=$((${pw_done:-0} + 1))
+      sleep 3
       continue
     fi
     if xy=$($UI find "$X" '^Skip$'); then shot "folder-setup-$1"; tap $xy; continue; fi
