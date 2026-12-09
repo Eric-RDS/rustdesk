@@ -162,13 +162,15 @@ done
 tap $xy; sleep 2
 adb shell input text "$ID"; sleep 2
 shot typed
-# The arrow button right of the ID field.
+# The arrow button right of the ID field; a clear button sits between them once text is in.
 if dump && go=$(python3 -I -c "
 import re,sys,xml.etree.ElementTree as ET
+b=[]
 for n in ET.parse(sys.argv[1]).iter('node'):
     if n.get('class','').endswith('Button') and n.get('clickable')=='true':
         x0,y0,x1,y1=map(int,re.findall(r'\d+',n.get('bounds')))
-        if y0<600: print((x0+x1)//2,(y0+y1)//2); break
+        if y0<600: b.append((x0,(x0+x1)//2,(y0+y1)//2))
+if b: print(*max(b)[1:])
 " "$X") && [ -n "$go" ]; then tap $go; else adb shell input keyevent 66; fi
 sleep 5
 shot connect-tapped
