@@ -181,7 +181,10 @@ sleep 8
 shot remote-desktop
 for i in 1 2 3 4 5; do
   dump && $UI cardmenu "$X" '^10\.0\.2\.2' >/dev/null && break
-  if xy=$($UI find "$X" '^(OK|Yes|Disconnect|Close)$'); then tap $xy; else adb shell input keyevent 4; fi
+  # Back does not leave the remote page: use the bottom bar's close button, then confirm.
+  if xy=$($UI find "$X" '^(OK|Yes|Disconnect|Close)$'); then tap $xy
+  elif xy=$($UI bottom "$X" 0); then tap $xy
+  else adb shell input keyevent 4; fi
   sleep 3
 done
 shot home-with-card
@@ -208,12 +211,7 @@ step "4. drop the connection; the app reconnects"
 result connections_before_drop "$(peer_conns)"
 docker exec srv ss -K -tn state established '( sport = :21118 )' >/dev/null 2>&1
 result connections_right_after_drop "$(peer_conns)"
-for i in $(seq 1 20); do
-  sleep 3
-  dump || continue
-  xy=$($UI find "$X" '^(Retry|Reconnect)$') && { shot "reconnect-dialog-$i"; tap $xy; }
-  [ "$(peer_conns)" -gt 0 ] && ! $UI find "$X" 'Connecting|Logging|[Pp]assword' >/dev/null && break
-done
+login_until reconnect '[ "$(peer_conns)" -gt 0 ] && $UI find "$X" "^Remote$" >/dev/null && ! $UI find "$X" "Connecting|Logging|Password required" >/dev/null'
 sleep 6
 shot after-reconnect
 result connections_after_reconnect "$(peer_conns)"

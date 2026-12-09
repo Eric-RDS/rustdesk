@@ -81,7 +81,9 @@ def main():
     if cmd == "names":
         want = set(sys.argv[3].split(","))
         seen = []
-        for _, l in sorted((n["b"][1], label(n)) for n in ns if label(n) in want):
+        # A list tile's label is its title plus subtitle lines; the title is the first line.
+        for _, l in sorted((n["b"][1], label(n).split("\n")[0].strip()) for n in ns
+                           if label(n).split("\n")[0].strip() in want):
             if l not in seen:
                 seen.append(l)
         print(" ".join(seen))
@@ -93,7 +95,11 @@ def main():
         bottom = max(n["b"][3] for n in tog)
         btns = [n for n in ns if n["click"] and not label(n)]
         if cmd == "sortbtn":
-            band = [n for n in btns if bottom < center(n)[1] < bottom + 420]
+            # The path row (back, up, sort) is the first row of buttons under the toggle; the file
+            # rows below it end in their own more buttons at the same x.
+            below = [n for n in btns if center(n)[1] > bottom]
+            top = min((center(n)[1] for n in below), default=None)
+            band = [n for n in below if top is not None and abs(center(n)[1] - top) < 30]
             pick = max(band, key=lambda n: n["b"][0], default=None)
         else:
             band = [n for n in btns if center(n)[1] < bottom]
@@ -112,7 +118,14 @@ def main():
                 and center(n)[0] > center(card)[0]]
         pick = max(btns, key=lambda n: n["b"][0], default=None)
         if pick is None:
-            return 1
+            # The more button may be merged into the card: tap near the card's right edge.
+            cy = center(card)[1]
+            screen_w = max(n["b"][2] for n in ns)
+            wide = [n for n in ns if n["b"][1] <= cy <= n["b"][3] and n["b"][2] - n["b"][0] > screen_w / 2]
+            if not wide:
+                return 1
+            print(min(n["b"][2] for n in wide) - 70, cy)
+            return 0
         print(*center(pick))
         return 0
     if cmd == "vd":
