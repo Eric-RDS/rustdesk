@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+# PR #17509 Android e2e; runs inside android-emulator-runner. The Linux peer runs in container "srv" on
+# this runner and is 10.0.2.2:21118 from the emulator.
+#  1. connect once (remote desktop) so the peer gets a recent-session card
+#  2. open file transfer from the card's menu
+#  3. remote list: sort by Type; local list: sort by Name (flips to descending, which is saved)
+#  4. drop the TCP connection on the peer; after the automatic reconnect the remote list keeps Type
+#  5. close file transfer and open it again: both lists start from the saved Name descending
+set -u
+OUT=$RUNNER_TEMP/out
+mkdir -p "$OUT/shots" "$OUT/ui"
+PKG=com.carriez.flutter_hbb
+ID=10.0.2.2
+PW=$(cat "$RUNNER_TEMP/pw")
+UI="python3 -I $GITHUB_WORKSPACE/e2e/ui.py"
+X=$RUNNER_TEMP/cur.xml
+NAMES="sub,a.TXT,b.txt,c.dll,zz.dll,d.png,Makefile,README"
+NAME_ASC="sub a.TXT b.txt c.dll d.png Makefile README zz.dll"
+NAME_DESC="sub zz.dll README Makefile d.png c.dll b.txt a.TXT"
+TYPE_ASC="sub Makefile README c.dll zz.dll d.png a.TXT b.txt"
+result() { echo "RESULT $1 = $2" | tee -a "$OUT/results.txt"; }
+check() { # name actual expected
+  if [ "$2" = "$3" ]; then result "$1" "PASS ($2)"; else result "$1" "FAIL (got: $2; want: $3)"; fi
+}
+step() { echo; echo "===== $1  $(date -u +%FT%TZ)"; }
+dump() {
+  for _ in 1 2 3; do
+    rm -f "$X"
+    adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 && adb pull /sdcard/ui.xml "$X" >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  return 1
+}
+N=0
+shot() {
+  N=$((N + 1))
+  local f
+  f=$(printf '%02d-%s' "$N" "$1")
+  adb exec-out screencap -p > "$OUT/shots/$f.png"
+  if dump; then cp "$X" "$OUT/ui/$f.xml"; $UI list "$X" > "$OUT/ui/$f.txt"; fi
+}
+tap() { adb shell input tap "$1" "$2"; }
+wait_find() { # regex timeout
+  local end=$(($(date +%s) + $2))
+  while [ "$(date +%s)" -lt "$end" ]; do
+    dump && $UI find "$X" "$1" && return 0
+    sleep 2
+  done
+  return 1
+}
+names() { dump >/dev/null && $UI names "$X" "$NAMES"; }
+peer_conns() { docker exec srv sh -c 'ss -tn state established "( sport = :21118 )" | tail -n +2 | wc -l'; }
+saved_sort() {
+  adb shell "grep -rh '^file-transfer-sort' /data/user/0/$PKG/app_flutter/ 2>/dev/null" | tr -d '\r' | head -1
+}
+
+# Answers what stands between a tap and a ready page: the password dialog, Android's folder setup, a retry.
+# $1 = label, $2 = shell test that is true once the page is ready.
+login_until() {
+  local pw_done='' i xy
+  for i in $(seq 1 50); do
+    sleep 3
+    dump || continue
+    if [ -z "$pw_done" ] && $UI find "$X" '[Pp]assword' >/dev/null && xy=$($UI edit "$X" 0); then
+      shot "password-$1"
+      tap $xy; sleep 1
+      adb shell input text "$PW"; sleep 1
+      if xy=$($UI find "$X" '^OK$'); then tap $xy; else adb shell input keyevent 66; fi
+      pw_done=1
+      continue
+    fi
+    if xy=$($UI find "$X" '^Skip$'); then shot "folder-setup-$1"; tap $xy; continue; fi
+    if xy=$($UI find "$X" '^Retry$'); then shot "retry-$1-$i"; tap $xy; continue; fi
+    if xy=$($UI find "$X" '^(Got it|Wait)$'); then tap $xy; continue; fi
+    if eval "$2"; then result "ready_$1" "yes (password entered: ${pw_done:-no})"; return 0; fi
+  done
+  shot "not-ready-$1"
+  result "ready_$1" no
+  return 1
+}
+
+open_ft_from_card() { # label
+  local xy
+  for _ in 1 2 3; do
+    dump && xy=$($UI cardmenu "$X" '^10\.0\.2\.2') && break
+    xy=''
+    sleep 3
+  done
+  if [ -z "$xy" ]; then shot "no-card-$1"; result "card_$1" missing; return 1; fi
+  tap $xy
+  if ! xy=$(wait_find '^Transfer file$' 15); then shot "no-menu-$1"; result "menu_$1" missing; return 1; fi
+  tap $xy
+  login_until "ft-$1" '$UI find "$X" "^Remote$" >/dev/null && [ "$(peer_conns)" -gt 0 ]'
+}
+
+remote_list() { # wait until the remote list shows the test files, echo their order
+  local xy i got
+  xy=$($UI find "$X" '^Remote$') && tap $xy
+  for i in $(seq 1 15); do
+    sleep 2
+    got=$(names)
+    case " $got " in *" zz.dll "*) echo "$got"; return 0;; esac
+  done
+  echo "$got"
+}
+
+sort_by() { # Type|Name|Modified|Size
+  local xy
+  dump && xy=$($UI sortbtn "$X") || { shot "no-sort-button"; return 1; }
+  tap $xy
+  xy=$(wait_find "^$1\$" 10) || { shot "no-sort-item-$1"; return 1; }
+  tap $xy
+  sleep 3
+}
+
+step "install"
+adb root >/dev/null 2>&1
+adb wait-for-device
+adb shell wm size
+adb install -r -g "$GITHUB_WORKSPACE/apk/rustdesk.apk" | tail -1
+adb shell settings put secure immersive_mode_confirmations confirmed
+# A launcher ANR dialog often follows the first boot; let it pass before the app starts.
+sleep 30
+dump && xy=$($UI find "$X" '^Wait$') && tap $xy
+
+step "app config: no public rendezvous server"
+adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+sleep 15
+adb shell am force-stop "$PKG"
+CFGDIR=/data/user/0/$PKG/app_flutter
+printf "[options]\ncustom-rendezvous-server = '127.0.0.1'\n" > "$RUNNER_TEMP/RustDesk2.toml"
+OWNER=$(adb shell "stat -c %u:%g /data/user/0/$PKG" | tr -d '\r')
+adb shell "mkdir -p $CFGDIR"
+adb push "$RUNNER_TEMP/RustDesk2.toml" "$CFGDIR/RustDesk2.toml" >/dev/null
+adb shell "chown $OWNER $CFGDIR/RustDesk2.toml && chmod 600 $CFGDIR/RustDesk2.toml && restorecon $CFGDIR/RustDesk2.toml; ls -Z $CFGDIR/RustDesk2.toml"
+adb logcat -c
+
+step "1. remote desktop once, for the recent-session card"
+adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+sleep 12
+shot launched
+for i in 1 2 3 4; do
+  dump && xy=$($UI edit "$X" 0) && break
+  if xy=$($UI find "$X" '^(OK|Allow|Accept|Agree|Continue|Got it|Wait)$'); then tap $xy; else adb shell input keyevent 4; fi
+  sleep 3
+  xy=''
+done
+[ -n "$xy" ] || { shot no-id-field; result id_field missing; exit 0; }
+tap $xy; sleep 1
+adb shell input text "$ID"; sleep 1
+adb shell input keyevent 66
+login_until remote '[ "$(peer_conns)" -gt 0 ] && ! $UI find "$X" "[Pp]assword|Connecting|Logging" >/dev/null' || exit 0
+sleep 8
+shot remote-desktop
+for i in 1 2 3 4 5; do
+  dump && $UI cardmenu "$X" '^10\.0\.2\.2' >/dev/null && break
+  if xy=$($UI find "$X" '^(OK|Yes|Disconnect|Close)$'); then tap $xy; else adb shell input keyevent 4; fi
+  sleep 3
+done
+shot home-with-card
+
+step "2. file transfer from the card"
+open_ft_from_card first || { adb logcat -d > "$OUT/logcat.txt"; exit 0; }
+shot ft-open
+result saved_sort_at_start "$(saved_sort)"
+
+step "3. remote: Type; local: Name"
+check remote_initial "$(remote_list)" "$NAME_ASC"
+sort_by Type
+check remote_by_type "$(names)" "$TYPE_ASC"
+shot remote-by-type
+xy=$($UI find "$X" '^Local$') && tap $xy
+sleep 3
+sort_by Name
+shot local-by-name
+result local_list_after_name "$(names)"
+check saved_after_local_name "$(saved_sort)" "file-transfer-sort = 'name,desc'"
+check remote_still_type "$(remote_list)" "$TYPE_ASC"
+
+step "4. drop the connection; the app reconnects"
+result connections_before_drop "$(peer_conns)"
+docker exec srv ss -K -tn state established '( sport = :21118 )' >/dev/null 2>&1
+result connections_right_after_drop "$(peer_conns)"
+for i in $(seq 1 20); do
+  sleep 3
+  dump || continue
+  xy=$($UI find "$X" '^(Retry|Reconnect)$') && { shot "reconnect-dialog-$i"; tap $xy; }
+  [ "$(peer_conns)" -gt 0 ] && ! $UI find "$X" 'Connecting|Logging|[Pp]assword' >/dev/null && break
+done
+sleep 6
+shot after-reconnect
+result connections_after_reconnect "$(peer_conns)"
+result server_logins "$(docker exec srv sh -c 'grep -ac "Connection opened from" /home/ubuntu/.local/share/logs/RustDesk/server/*.log' 2>/dev/null | tr '\n' ' ')"
+check remote_after_reconnect "$(remote_list)" "$TYPE_ASC"
+shot remote-after-reconnect
+
+step "5. close file transfer and open it again"
+dump && xy=$($UI closebtn "$X") && tap $xy
+xy=$(wait_find '^(OK|Yes)$' 10) && tap $xy
+sleep 5
+shot closed
+open_ft_from_card again || { adb logcat -d > "$OUT/logcat.txt"; exit 0; }
+check remote_reopened "$(remote_list)" "$NAME_DESC"
+shot remote-reopened
+adb logcat -d > "$OUT/logcat.txt"
+docker exec srv sh -c 'cat /home/ubuntu/.local/share/logs/RustDesk/server/*.log' > "$OUT/server.log" 2>/dev/null
+echo; cat "$OUT/results.txt"
