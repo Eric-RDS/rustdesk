@@ -50,6 +50,16 @@ wait_find() { # regex timeout
 }
 names() { dump >/dev/null && $UI names "$X" "$NAMES"; }
 peer_conns() { docker exec srv sh -c 'ss -tn state established "( sport = :21118 )" | tail -n +2 | wc -l'; }
+collect() {
+  adb logcat -d > "$OUT/logcat.txt" 2>/dev/null
+  docker exec srv sh -c 'cat /tmp/server.log; cat /home/ubuntu/.local/share/logs/RustDesk/server/*.log' > "$OUT/server.log" 2>/dev/null
+  echo; cat "$OUT/results.txt"
+}
+trap collect EXIT
+anr() { # let a launcher ANR dialog pass
+  dump && xy=$($UI find "$X" '^Wait$') && { tap $xy; sleep 2; }
+  return 0
+}
 saved_sort() {
   adb shell "grep -rh '^file-transfer-sort' /data/user/0/$PKG/app_flutter/ 2>/dev/null" | tr -d '\r' | head -1
 }
@@ -136,19 +146,32 @@ adb shell "chown $OWNER $CFGDIR/RustDesk2.toml && chmod 600 $CFGDIR/RustDesk2.to
 adb logcat -c
 
 step "1. remote desktop once, for the recent-session card"
+anr
 adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
 sleep 12
+anr
 shot launched
 for i in 1 2 3 4; do
-  dump && xy=$($UI edit "$X" 0) && break
+  anr
+  dump && ! $UI find "$X" "isn't responding" >/dev/null && xy=$($UI edit "$X" 0) && break
   if xy=$($UI find "$X" '^(OK|Allow|Accept|Agree|Continue|Got it|Wait)$'); then tap $xy; else adb shell input keyevent 4; fi
   sleep 3
   xy=''
 done
 [ -n "$xy" ] || { shot no-id-field; result id_field missing; exit 0; }
-tap $xy; sleep 1
-adb shell input text "$ID"; sleep 1
-adb shell input keyevent 66
+tap $xy; sleep 2
+adb shell input text "$ID"; sleep 2
+shot typed
+# The arrow button right of the ID field.
+if dump && go=$(python3 -I -c "
+import re,sys,xml.etree.ElementTree as ET
+for n in ET.parse(sys.argv[1]).iter('node'):
+    if n.get('class','').endswith('Button') and n.get('clickable')=='true':
+        x0,y0,x1,y1=map(int,re.findall(r'\d+',n.get('bounds')))
+        if y0<600: print((x0+x1)//2,(y0+y1)//2); break
+" "$X") && [ -n "$go" ]; then tap $go; else adb shell input keyevent 66; fi
+sleep 5
+shot connect-tapped
 login_until remote '[ "$(peer_conns)" -gt 0 ] && ! $UI find "$X" "[Pp]assword|Connecting|Logging" >/dev/null' || exit 0
 sleep 8
 shot remote-desktop
@@ -160,7 +183,7 @@ done
 shot home-with-card
 
 step "2. file transfer from the card"
-open_ft_from_card first || { adb logcat -d > "$OUT/logcat.txt"; exit 0; }
+open_ft_from_card first || exit 0
 shot ft-open
 result saved_sort_at_start "$(saved_sort)"
 
@@ -199,9 +222,6 @@ dump && xy=$($UI closebtn "$X") && tap $xy
 xy=$(wait_find '^(OK|Yes)$' 10) && tap $xy
 sleep 5
 shot closed
-open_ft_from_card again || { adb logcat -d > "$OUT/logcat.txt"; exit 0; }
+open_ft_from_card again || exit 0
 check remote_reopened "$(remote_list)" "$NAME_DESC"
 shot remote-reopened
-adb logcat -d > "$OUT/logcat.txt"
-docker exec srv sh -c 'cat /home/ubuntu/.local/share/logs/RustDesk/server/*.log' > "$OUT/server.log" 2>/dev/null
-echo; cat "$OUT/results.txt"
