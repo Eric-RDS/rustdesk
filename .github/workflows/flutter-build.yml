@@ -629,6 +629,7 @@ jobs:
           files: |
             ./SignOutput/rustdesk-*.msi
             ./SignOutput/rustdesk-*.exe
+          fail_on_unmatched_files: true
 
   # The fallback for the flutter version, we use Sciter for 32bit Windows.
   build-for-windows-sciter:
@@ -1832,6 +1833,7 @@ jobs:
           tag_name: ${{ env.TAG_NAME }}
           files: |
             signed-apk/rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.apk
+          fail_on_unmatched_files: true
 
   build-rustdesk-android-universal:
     needs: [build-rustdesk-android]
@@ -2023,6 +2025,7 @@ jobs:
           tag_name: ${{ env.TAG_NAME }}
           files: |
             signed-apk/rustdesk-${{ env.VERSION }}-universal${{ env.suffix }}.apk
+          fail_on_unmatched_files: true
 
   build-rustdesk-linux:
     needs: [generate-bridge]

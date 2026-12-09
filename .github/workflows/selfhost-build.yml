@@ -1,0 +1,48 @@
+# 自建构建薄封装（无密钥版）：
+#   build：官方 flutter-build.yml 全矩阵，产物上传 Release（未签名）
+#   sign-and-package：补缺 → 签名 → dist.zip → 清单核对 → 全齐转正正式版
+# 需要仓库 Secrets：SIGN_CERT_B64 / SIGN_KEY_B64（内部代码签名证书/私钥）
+name: Selfhost Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    uses: ./.github/workflows/flutter-build.yml
+    secrets: inherit
+    with:
+      upload-artifact: true
+      upload-tag: "1.5.5-3"
+      publish-update-metadata: false
+
+  sign-and-package:
+    if: ${{ always() && !cancelled() }}
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install osslsigncode
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq osslsigncode zip
+
+      - name: Download all run artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Finalize release (fill gaps, sign, package, verify)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SIGN_CERT_B64: ${{ secrets.SIGN_CERT_B64 }}
+          SIGN_KEY_B64: ${{ secrets.SIGN_KEY_B64 }}
+          TAG: "1.5.5-3"
+        run: bash deploy/ci/finalize-release.sh

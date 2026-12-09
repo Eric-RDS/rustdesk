@@ -2180,9 +2180,8 @@ pub async fn get_key(sync: bool) -> String {
         let mut options = crate::ipc::get_options_async().await;
         options.remove("key").unwrap_or_default()
     };
-    if key.is_empty() {
-        key = config::RS_PUB_KEY.to_owned();
-    }
+    // 自建服务器：Key 不内置（由管理员分发、用户在 设置→网络 填入一次）。
+    // 留空时连接降级为不验证服务器身份；服务器已启用 -k 强校验，未持钥无法使用。
     key
 }
 
@@ -2515,7 +2514,29 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
     ThrottledInterval::new(i)
 }
 
+// ========================= 自建服务器预设（self-host preset） =========================
+// 预设值只在对应选项为空时写入（“缺省才填”），用户之后在 设置 -> 网络 中的修改会保留。
+// 安全设计：公钥（Key）不编译进二进制，由管理员线下分发、用户在设置中填入一次；
+// 服务器端 hbbs 以 -k 参数强制校验 Key，未持钥客户端无法使用本服务（防白嫖门禁）。
+// 端口布局（与服务器端部署保持一致）：
+//   64701/tcp+udp = hbbs 会合服务器（信令/打洞），64702/tcp = hbbr 中继服务器。
+pub const SELFHOST_RENDEZVOUS_SERVER: &str = "www.ipv6.komeiji.top:64701";
+pub const SELFHOST_RELAY_SERVER: &str = "www.ipv6.komeiji.top:64702";
+
+pub fn preset_selfhost_config() {
+    if Config::get_option("custom-rendezvous-server").is_empty() {
+        Config::set_option(
+            "custom-rendezvous-server".to_owned(),
+            SELFHOST_RENDEZVOUS_SERVER.to_owned(),
+        );
+    }
+    if Config::get_option("relay-server").is_empty() {
+        Config::set_option("relay-server".to_owned(), SELFHOST_RELAY_SERVER.to_owned());
+    }
+}
+
 pub fn load_custom_client() {
+    preset_selfhost_config();
     #[cfg(debug_assertions)]
     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
         read_custom_client(data.trim());
