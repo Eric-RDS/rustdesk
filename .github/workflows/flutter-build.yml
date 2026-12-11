@@ -211,6 +211,29 @@ jobs:
               build-args: "",
             }
     steps:
+      # Runner image 20261207.648 removed unzip from Git Bash; flutter-action's
+      # setup.sh and the sciter build script both call it. Windows' built-in
+      # bsdtar (System32\tar.exe) reads zip archives, so provide a shim on PATH.
+      - name: Provide unzip shim
+        shell: bash
+        run: |
+          SHIM_DIR="$RUNNER_TEMP/unzip-shim"
+          mkdir -p "$SHIM_DIR"
+          cat > "$SHIM_DIR/unzip" <<'SHIM'
+          #!/bin/bash
+          FILE=""
+          DIR="."
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              -d) DIR="$2"; shift 2 ;;
+              -*) shift ;;
+              *) FILE="$1"; shift ;;
+            esac
+          done
+          mkdir -p "$DIR" && exec /c/Windows/System32/tar.exe -xf "$FILE" -C "$DIR"
+          SHIM
+          chmod +x "$SHIM_DIR/unzip"
+          echo "$SHIM_DIR" >> "$GITHUB_PATH"
       - name: Export GitHub Actions cache environment variables
         if: ${{ !inputs.upload-artifact }}
         uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
@@ -652,6 +675,29 @@ jobs:
             }
           # - { target: aarch64-pc-windows-msvc, os: windows-2022 }
     steps:
+      # Runner image 20261207.648 removed unzip from Git Bash; flutter-action's
+      # setup.sh and the sciter build script both call it. Windows' built-in
+      # bsdtar (System32\tar.exe) reads zip archives, so provide a shim on PATH.
+      - name: Provide unzip shim
+        shell: bash
+        run: |
+          SHIM_DIR="$RUNNER_TEMP/unzip-shim"
+          mkdir -p "$SHIM_DIR"
+          cat > "$SHIM_DIR/unzip" <<'SHIM'
+          #!/bin/bash
+          FILE=""
+          DIR="."
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              -d) DIR="$2"; shift 2 ;;
+              -*) shift ;;
+              *) FILE="$1"; shift ;;
+            esac
+          done
+          mkdir -p "$DIR" && exec /c/Windows/System32/tar.exe -xf "$FILE" -C "$DIR"
+          SHIM
+          chmod +x "$SHIM_DIR/unzip"
+          echo "$SHIM_DIR" >> "$GITHUB_PATH"
       - name: Export GitHub Actions cache environment variables
         if: ${{ !inputs.upload-artifact }}
         uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
